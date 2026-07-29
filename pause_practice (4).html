@@ -1,0 +1,334 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Presentation Pause Practice</title>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    font-family: 'Segoe UI', system-ui, sans-serif;
+    background: #f4f1ea;
+    color: #2b2b2b;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    padding: 32px 16px;
+  }
+  h1 { font-size: 1.3rem; margin-bottom: 4px; }
+  p.sub { color: #6b6b6b; margin-top: 0; font-size: 0.9rem; }
+  .controls { margin: 16px 0; display: flex; gap: 12px; align-items: center; }
+  button {
+    padding: 10px 22px;
+    font-size: 1rem;
+    border-radius: 8px;
+    border: none;
+    cursor: pointer;
+    font-weight: 600;
+  }
+  #startBtn { background: #2b2b2b; color: #f4f1ea; }
+  #startBtn.recording { background: #b3452c; }
+  #clearBtn { background: #ddd6c7; color: #2b2b2b; }
+  #copyBtn { background: #ddd6c7; color: #2b2b2b; }
+  #status { font-size: 0.85rem; color: #6b6b6b; min-width: 140px; }
+  .dot {
+    display: inline-block;
+    width: 8px; height: 8px;
+    border-radius: 50%;
+    background: #ccc;
+    margin-right: 6px;
+  }
+  .dot.live { background: #b3452c; animation: pulse 1s infinite; }
+  @keyframes pulse { 0%,100% { opacity: 1; } 50% { opacity: 0.3; } }
+
+  #output {
+    width: 100%;
+    max-width: 760px;
+    min-height: 320px;
+    background: #fffdf8;
+    border: 1px solid #ddd6c7;
+    border-radius: 10px;
+    padding: 24px 28px;
+    font-size: 1.15rem;
+    line-height: 2.1;
+    white-space: pre-wrap;
+    word-wrap: break-word;
+    box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+  }
+  .gap {
+    background: repeating-linear-gradient(
+      90deg,
+      rgba(179,69,44,0.18),
+      rgba(179,69,44,0.18) 4px,
+      transparent 4px,
+      transparent 8px
+    );
+    border-radius: 3px;
+  }
+  .filler {
+    color: #b3452c;
+    font-style: italic;
+    background: rgba(179,69,44,0.08);
+    padding: 0 3px;
+    border-radius: 3px;
+  }
+  .legend {
+    max-width: 760px;
+    width: 100%;
+    margin-top: 10px;
+    font-size: 0.8rem;
+    color: #6b6b6b;
+    display: flex;
+    justify-content: space-between;
+  }
+  .settings {
+    max-width: 760px;
+    width: 100%;
+    margin-top: 18px;
+    font-size: 0.85rem;
+    color: #6b6b6b;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+  input[type=range] { flex: 1; }
+</style>
+</head>
+<body>
+
+<h1>Presentation Pause Practice</h1>
+<p class="sub">Speak normally. When you go quiet, the gap prints as blank space — not a period, not a timestamp.</p>
+
+<div class="controls">
+  <button id="startBtn">Start</button>
+  <button id="clearBtn">Clear</button>
+  <button id="copyBtn">Copy Text</button>
+  <span id="status"><span class="dot" id="dot"></span>idle</span>
+</div>
+
+<div id="output"></div>
+
+<div class="legend">
+  <span>shaded gaps = where you paused</span>
+  <span id="pauseCount">0 pauses</span>
+</div>
+<div class="legend">
+  <span class="filler" style="font-style:normal;">italic = filler sounds (um, uh, hmm, mm, eh)</span>
+  <span id="fillerCount">0 fillers</span>
+</div>
+
+<div class="settings">
+  <label for="sens">Sensitivity</label>
+  <input type="range" id="sens" min="150" max="800" value="600">
+  <span id="sensLabel">600ms/space</span>
+</div>
+
+<script>
+const startBtn = document.getElementById('startBtn');
+const clearBtn = document.getElementById('clearBtn');
+const output = document.getElementById('output');
+const statusEl = document.getElementById('status');
+const dot = document.getElementById('dot');
+const pauseCountEl = document.getElementById('pauseCount');
+const sens = document.getElementById('sens');
+const sensLabel = document.getElementById('sensLabel');
+
+let recognizing = false;
+let recognition = null;
+let lastSpeechEnd = null;
+let pauseCount = 0;
+let fillerCount = 0;
+let msPerSpace = 600;
+const MAX_SPACES = 40;
+const FILLER_RE = /\b(um+|uh+|hm+|mm+|erm+|ah+|eh+)\b/gi;
+const fillerCountEl = document.getElementById('fillerCount');
+
+sens.addEventListener('input', () => {
+  msPerSpace = parseInt(sens.value, 10);
+  sensLabel.textContent = msPerSpace + 'ms/space';
+});
+
+const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
+
+if (!SpeechRecognition) {
+  output.textContent = "Your browser doesn't support the Web Speech API. Try Chrome on desktop or Android.";
+  startBtn.disabled = true;
+} else {
+  recognition = new SpeechRecognition();
+  recognition.continuous = true;
+  recognition.interimResults = true;
+  recognition.lang = 'en-US';
+
+  let finalizedText = '';
+  let interimSpan = null;
+
+  let lastFinalClean = '';
+  let interimNode = null;
+
+  function cleanChunk(raw) {
+    // Chrome auto-inserts periods/commas at pauses; strip that punctuation.
+    // We represent pauses with spacing ourselves, so we don't want it doubled up.
+    return raw.replace(/[.,!?]+(\s|$)/g, ' ').replace(/\s+/g, ' ').trim();
+  }
+
+  function addGapIfNeeded(now) {
+    if (lastSpeechEnd === null) return;
+    const silenceMs = now - lastSpeechEnd;
+    if (silenceMs <= msPerSpace) return;
+    const extraMs = silenceMs - msPerSpace;
+    const spaceCount = Math.min(Math.ceil(extraMs / 40) + 1, MAX_SPACES);
+
+    const gapMark = document.createElement('span');
+    gapMark.className = 'gap';
+    // Add spaces in small chunks separated by <wbr> so the browser has real
+    // break opportunities and won't overflow the box. <wbr> itself is not
+    // copied as text, so pasted output stays clean plain spaces.
+    let remaining = spaceCount;
+    while (remaining > 0) {
+      const chunk = Math.min(4, remaining);
+      gapMark.appendChild(document.createTextNode(' '.repeat(chunk)));
+      remaining -= chunk;
+      if (remaining > 0) gapMark.appendChild(document.createElement('wbr'));
+    }
+    output.insertBefore(gapMark, interimNode);
+    pauseCount++;
+    pauseCountEl.textContent = pauseCount + ' pause' + (pauseCount === 1 ? '' : 's');
+  }
+
+  recognition.onresult = (event) => {
+    const now = Date.now();
+
+    if (!interimNode) {
+      interimNode = document.createElement('span');
+      interimNode.id = 'liveText';
+      output.appendChild(interimNode);
+    }
+
+    let interimText = '';
+    let gotNewFinal = false;
+
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      const rawTranscript = event.results[i][0].transcript;
+      if (event.results[i].isFinal) {
+        const clean = cleanChunk(rawTranscript);
+        if (!clean) continue;
+        // Dedupe: Chrome sometimes re-emits the same phrase right after an internal restart
+        if (clean.toLowerCase() === lastFinalClean.toLowerCase()) continue;
+
+        if (!gotNewFinal) {
+          addGapIfNeeded(now);
+          gotNewFinal = true;
+        }
+        const prefix = finalizedText ? ' ' : '';
+        const frag = document.createDocumentFragment();
+        if (prefix) frag.appendChild(document.createTextNode(prefix));
+
+        // Split into words, highlighting fillers individually so normal words stay plain
+        const words = clean.split(' ');
+        words.forEach((w, idx) => {
+          if (idx > 0) frag.appendChild(document.createTextNode(' '));
+          FILLER_RE.lastIndex = 0;
+          if (FILLER_RE.test(w)) {
+            const fSpan = document.createElement('span');
+            fSpan.className = 'filler';
+            fSpan.textContent = w;
+            frag.appendChild(fSpan);
+            fillerCount++;
+            fillerCountEl.textContent = fillerCount + ' filler' + (fillerCount === 1 ? '' : 's');
+          } else {
+            frag.appendChild(document.createTextNode(w));
+          }
+        });
+
+        output.insertBefore(frag, interimNode);
+        finalizedText += prefix + clean;
+        lastFinalClean = clean;
+        lastSpeechEnd = now;
+      } else {
+        interimText += rawTranscript;
+      }
+    }
+
+    if (!gotNewFinal && interimText.trim()) {
+      addGapIfNeeded(now);
+      lastSpeechEnd = now;
+    }
+
+    interimNode.textContent = interimText ? (' ' + cleanChunk(interimText)) : '';
+  };
+
+  recognition.onerror = (e) => {
+    if (e.error === 'no-speech') return; // expected during pauses, not a real error
+    statusEl.innerHTML = '<span class="dot" id="dot"></span>error: ' + e.error;
+  };
+
+  recognition.onend = () => {
+    if (recognizing) {
+      // Chrome ends the session on longer pauses; restart seamlessly.
+      // lastFinalClean and finalizedText persist so we don't lose dedupe context.
+      recognition.start();
+    }
+  };
+
+  startBtn.addEventListener('click', () => {
+    if (!recognizing) {
+      finalizedText = '';
+      lastSpeechEnd = null;
+      lastFinalClean = '';
+      interimNode = null;
+      pauseCount = 0;
+      fillerCount = 0;
+      pauseCountEl.textContent = '0 pauses';
+      fillerCountEl.textContent = '0 fillers';
+      output.innerHTML = '';
+      recognizing = true;
+      recognition.start();
+      startBtn.textContent = 'Stop';
+      startBtn.classList.add('recording');
+      dot.classList.add('live');
+      statusEl.innerHTML = '<span class="dot live" id="dot"></span>listening';
+    } else {
+      recognizing = false;
+      recognition.stop();
+      startBtn.textContent = 'Start';
+      startBtn.classList.remove('recording');
+      statusEl.innerHTML = '<span class="dot" id="dot"></span>stopped';
+    }
+  });
+}
+
+clearBtn.addEventListener('click', () => {
+  output.innerHTML = '';
+  pauseCount = 0;
+  fillerCount = 0;
+  pauseCountEl.textContent = '0 pauses';
+  fillerCountEl.textContent = '0 fillers';
+  lastSpeechEnd = null;
+  finalizedText = '';
+  lastFinalClean = '';
+  interimNode = null;
+});
+
+const copyBtn = document.getElementById('copyBtn');
+copyBtn.addEventListener('click', async () => {
+  const text = output.innerText;
+  try {
+    await navigator.clipboard.writeText(text);
+    const original = copyBtn.textContent;
+    copyBtn.textContent = 'Copied!';
+    setTimeout(() => { copyBtn.textContent = original; }, 1200);
+  } catch (err) {
+    // clipboard API can fail on file:// origins in some browsers; fall back to manual select
+    const range = document.createRange();
+    range.selectNodeContents(output);
+    const sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+    copyBtn.textContent = 'Selected — press Ctrl+C';
+    setTimeout(() => { copyBtn.textContent = 'Copy Text'; }, 2000);
+  }
+});
+</script>
+
+</body>
+</html>

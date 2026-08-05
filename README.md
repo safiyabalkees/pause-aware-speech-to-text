@@ -8,7 +8,7 @@ highlighted separately, so you can tell "I paused" apart from "I said um."
 
 ## Preview
 
-<!-- Paste your screenshot below this line -->
+![alt text](<Screenshot (1703).png>)
 
 
 ## Features
